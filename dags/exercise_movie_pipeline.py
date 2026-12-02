@@ -1,21 +1,17 @@
 """
 ## Ejercicio: Pipeline de películas 🎬
 
-Pipeline incompleto para practicar
 Usa la API gratuita de OMDb (https://www.omdbapi.com/) para buscar películas.
-
-### Instrucciones
-
-1. Obtén una API key gratuita en: https://www.omdbapi.com/apikey.aspx
-2. Reemplaza "TU_API_KEY" por tu key real.
-3. Completa las funciones marcadas con TODO.
-4. Ejecuta el DAG y verifica que funciona en la UI de Airflow.
 
 ### Flujo del pipeline:
 
 ```
   fetch_movie_data  →  transform_movie_info  →  display_results
 ```
+
+1. **fetch_movie_data**: pide a la API los datos de cada película.
+2. **transform_movie_info**: se queda solo con los campos que nos interesan.
+3. **display_results**: muestra el listado, la mejor película y el promedio.
 
 ### Conceptos que practicarás:
 - Llamadas a APIs externas con requests
@@ -43,7 +39,7 @@ from pendulum import datetime, duration
 # --------------- #
 
 OMDB_API_URL = "https://www.omdbapi.com/"
-OMDB_API_KEY = "TU_API_KEY"  # ⚠️ Reemplaza con tu API key gratuita
+OMDB_API_KEY = "d6d8750a"
 HTTP_TIMEOUT_SECONDS = 15
 
 # Lista de películas a buscar
@@ -69,7 +65,7 @@ log = logging.getLogger(__name__)
 
 @dag(
     start_date=datetime(2025, 4, 1),
-    schedule=None,  # Solo ejecución manual
+    schedule=None,  # Solo ejecucion manual
     doc_md=__doc__,
     default_args={
         "owner": "Universidad",
@@ -81,94 +77,122 @@ log = logging.getLogger(__name__)
     catchup=False,  # No ejecuta runs pasados; solo programa desde ahora en adelante
 )
 def exercise_movie_pipeline():
-    """Pipeline de películas para completar"""
+    """Pipeline de peliculas"""
+
+    # TAREA 1: pedir los datos a la API
 
     @task
     def fetch_movie_data() -> list[dict]:
-        """
-        Busca información de cada película en la API de OMDb.
-
-        TODO 1: Completa la llamada a la API.
-        - Usa requests.get() con los parámetros: t=titulo, apikey=OMDB_API_KEY
-        - Verifica que la respuesta sea exitosa con response.raise_for_status()
-        - Añade el JSON de la respuesta a la lista de resultados
-        - Usa log.info() para registrar cada película encontrada
-
-        Ejemplo de URL: https://www.omdbapi.com/?t=Inception&apikey=TU_KEY
-        """
+        """Busca informacion de cada pelicula en la API de OMDb."""
         movie_results: list[dict] = []
 
         for movie_title in MOVIES_TO_SEARCH:
-            # TODO 1: Haz la llamada a la API aquí
-            # response = requests.get(...)
-            # movie_data = response.json()
-            # movie_results.append(movie_data)
-            pass
+            # Hacemos la peticion.
+            # https://www.omdbapi.com/?t=Oppenheimer&apikey=TU_KEY
+            response = requests.get(
+                OMDB_API_URL,
+                params={"t": movie_title, "apikey": OMDB_API_KEY},
+                timeout=HTTP_TIMEOUT_SECONDS,
+            )
+
+            # Si la respuesta es un error (404, 401, 500...) la tarea falla
+            # y Airflow la reintenta (retries=2).
+            response.raise_for_status()
+
+            # Convertimos la respuesta (texto JSON) en un diccionario de Python
+            movie_data = response.json()
+
+            # OMDb responde "Response": "True" si encuentra la película
+            # y "Response": "False" si no la encuentra.
+            if movie_data.get("Response") == "True":
+                movie_results.append(movie_data)
+                log.info("Película encontrada: %s", movie_data.get("Title"))
+            else:
+                log.warning("No se encontró la película: %s", movie_title)
 
         log.info("Se obtuvieron %d películas.", len(movie_results))
+
+        # Lo que devolvemos con return se guarda en XCom
+        # y le llega a la siguiente tarea.
         return movie_results
 
+    # TAREA 2: limpiar los datos
     @task
     def transform_movie_info(raw_movies: list[dict]) -> list[dict]:
-        """
-        Transforma los datos crudos de la API en un formato limpio.
-
-        TODO 2: Extrae los campos relevantes de cada película.
-        Para cada película en raw_movies, crea un diccionario con:
-        - "title": título (campo "Title" de la API)
-        - "year": año (campo "Year")
-        - "director": director (campo "Director")
-        - "rating_imdb": puntuación IMDb (campo "imdbRating"), convertida a float
-        - "genre": género (campo "Genre")
-        - "plot": sinopsis corta (campo "Plot")
-
-        """
+        """Se queda solo con los campos que nos interesan de cada pelicula."""
         clean_movies: list[dict] = []
 
         for movie in raw_movies:
-            # TODO 2: Transforma cada película aquí
-            # clean_movie = {
-            #     "title": movie.get("Title", "Desconocido"),
-            #     ...
-            # }
-            # clean_movies.append(clean_movie)
-            pass
+            # La puntuación llega como texto ("8.3") o como "N/A" si no tiene.
+            rating_text = movie.get("imdbRating", "N/A")
+            if rating_text == "N/A":
+                rating = None  # Sin puntuacion
+            else:
+                rating = float(rating_text)  # "8.3" -> 8.3
+
+            # Usamos .get(campo, valor_por_defecto) para que no falle
+            # si a la pelicula le falta algon campo.
+            clean_movie = {
+                "title": movie.get("Title", "Desconocido"),
+                "year": movie.get("Year", "Desconocido"),
+                "director": movie.get("Director", "Desconocido"),
+                "rating_imdb": rating,
+                "genre": movie.get("Genre", "Desconocido"),
+                "plot": movie.get("Plot", ""),
+            }
+            clean_movies.append(clean_movie)
 
         log.info("Se transformaron %d películas.", len(clean_movies))
         return clean_movies
 
+    # TAREA 3: mostrar los resultados
+
     @task
     def display_results(movies: list[dict]) -> None:
-        """
-        Muestra los resultados del análisis.
-
-        TODO 3: Implementa la lógica para mostrar:
-        - Un listado de todas las películas con su rating
-        - La película con mejor puntuación IMDb
-        - El promedio de puntuación de todas las películas
-
-        Usa log.info() en vez de print().
-        """
+        """Muestra el listado, la mejor peicula y el promedio."""
         if not movies:
-            log.warning("No hay películas para mostrar.")
+            log.warning("No hay peliculas para mostrar.")
             return
 
-        # TODO 3: Muestra los resultados aquí
-        # for movie in movies:
-        #     log.info(...)
-        #
-        # best_movie = max(movies, key=lambda m: m.get("rating_imdb", 0))
-        # log.info("Mejor película: %s", best_movie.get("title"))
-        pass
+        # 1) Listado de todas las películas con su rating
+        log.info("===== LISTADO DE PELÍCULAS =====")
+        for movie in movies:
+            log.info(
+                "%s (%s) - IMDb: %s",
+                movie["title"],
+                movie["year"],
+                movie["rating_imdb"],
+            )
 
-    # --- Dependencias ---
+        # Para la mejor y el promedio solo usamos las que tienen puntuación
+        movies_with_rating = []
+        for movie in movies:
+            if movie["rating_imdb"] is not None:
+                movies_with_rating.append(movie)
+
+        if not movies_with_rating:
+            log.warning("Ninguna pelicula tiene puntuacion IMDb.")
+            return
+
+        # 2) Mejor película: max() compara usando el rating de cada una
+        best_movie = max(movies_with_rating, key=lambda m: m["rating_imdb"])
+        log.info(
+            "Mejor película: %s con %s",
+            best_movie["title"],
+            best_movie["rating_imdb"],
+        )
+
+        # 3) Promedio = suma de ratings / número de películas con rating
+        total = 0
+        for movie in movies_with_rating:
+            total = total + movie["rating_imdb"]
+        average = total / len(movies_with_rating)
+        log.info("Promedio IMDb: %.2f", average)
+
+    # -Dependencias
     # Con TaskFlow API (@task), las dependencias se crean automáticamente
     # al pasar el return de una tarea como parámetro de la siguiente.
     # Además, los datos se mueven entre tareas vía XCom sin código extra.
-    #
-    # Esto equivale a: fetch >> transform >> display
-    # pero con paso de datos incluido. La sintaxis ">>" solo define orden
-    # de ejecución sin mover datos (se usa con operadores tradicionales).
     raw_data = fetch_movie_data()
     clean_data = transform_movie_info(raw_data)
     display_results(clean_data)
